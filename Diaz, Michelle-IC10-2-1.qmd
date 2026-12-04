@@ -1,0 +1,436 @@
+---
+title: "IC10-2-1 Data Preparation with Case 31"
+subtitle: "Case 31: Employees Federal Credit Union"
+author: "Michelle Diaz"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-expand: 1
+    number-sections: true
+    code-fold: false
+    code-tools: true
+    embed-resources: true
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+---
+
+## Overview {.unnumbered}
+
+This report prepares the Case 31 member survey from the Employees Federal Credit Union for analysis. I imported the SPSS file, documented and corrected its labels, recoded special responses, reverse-coded selected items, tested two candidate multi-item measures for reliability, and saved a cleaned data file.
+
+## Setup {.unnumbered}
+
+Before rendering, place `Case 31 Data_efcu_1.sav` and the Case 31 questionnaire PDF in the same project folder as this file. If a package is missing, install it once from the Console (never inside this document): `install.packages(c("tidyverse", "haven", "labelled", "janitor", "sjPlot", "psych", "skimr", "gt"))`
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(haven)
+library(labelled)
+library(janitor)
+library(sjPlot)
+library(psych)
+library(skimr)
+library(gt)
+set_theme(theme_minimal())
+```
+
+## Four Types of Measurement Scales {.unnumbered}
+
+- **Nominal:** categories with no order. Example from this survey: q38, whether the member lives in the headquarters area (yes or no).
+- **Ordinal:** ordered categories where the gaps between them are not necessarily equal. Example: q10, the rating of statement accuracy (excellent, good, fair, poor).
+- **Interval:** equal gaps between values but no true zero. Likert agreement items such as q3 to q6 are often treated as approximately interval when they are averaged.
+- **Ratio:** equal gaps and a true zero, such as the number of loans a member holds or the dollars in an account. This survey has no ratio variables.
+
+# Import and Inspect the SPSS Data
+
+```{r}
+#| label: import
+data_raw <- read_sav("Case 31 Data_efcu_1.sav")
+```
+
+```{r}
+#| label: inspect
+dim(data_raw)
+names(data_raw)
+glimpse(data_raw)
+skim(data_raw)
+summary(data_raw)
+```
+
+```{r}
+#| label: missing-raw
+data_raw |>
+  summarise(across(everything(), \(x) sum(is.na(x)))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "n_missing") |>
+  filter(n_missing > 0)
+```
+
+## Questions to Answer
+
+1. How many rows and columns are in the imported data?
+2. What are the variable names?
+3. Which variables look like questionnaire items, and which look like precomputed variables?
+4. What is the difference between a variable label and a value label?
+5. Which variables contain missing values?
+
+**Your answer:**
+
+1. The data has 128 rows (respondents) and 34 columns (variables).
+2. The variable names are `q` followed by the question number from the questionnaire (for example q3, q4, up to q38), plus two precomputed index variables.
+3. Thirty-two variables are questionnaire items named by question number. The other two are precomputed index variables that someone calculated from the items.
+4. A variable label describes what a variable is, such as the question it came from. A value label tells what each stored code means, such as 1 = Strongly Disagree.
+5. [Add the variables listed by your `missing-raw` output above.]
+
+# Create a Data Dictionary
+
+```{r}
+#| label: dictionary
+data_dictionary <- tibble(
+  variable = names(data_raw),
+  variable_label = map_chr(data_raw, \(x) attr(x, "label") %||% ""),
+  class = map_chr(data_raw, \(x) class(x)[1]),
+  n_distinct = map_int(data_raw, n_distinct),
+  value_labels = map_chr(
+    data_raw,
+    \(x) {
+      labs <- attr(x, "labels")
+      if (is.null(labs)) "" else str_c(labs, "=", names(labs), collapse = "; ")
+    }
+  )
+)
+
+data_dictionary |> gt()
+```
+
+## Questions to Answer
+
+1. Which variables have clear, useful labels?
+2. Which labels should be revised for readability in your report?
+3. Which variables are nominal, ordinal, or approximately interval for this assignment? Explain at least three, using the questionnaire.
+4. Which value labels are essential for interpreting the data, and which are predictable from the response scale?
+
+**Your answer:**
+
+1. Most items have clear labels that match the questionnaire wording, such as "Employees are Courteous" for q3 and "Account Confidential" for q12.
+2. q8 needs a new label because it repeats q9's label ("statement frequency") even though it asks about loan rates. Short labels such as "savings rates" for q7 could also be made more readable.
+3. q38 (headquarters area) and the yes/no items such as q11 and q12 are nominal. q10 (statement accuracy), q9 (statement frequency), and the awareness items q13 to q26 are ordinal because the categories have an order but unequal gaps. The agreement items (q3 to q6 and q30 to q34) are ordinal but are treated as approximately interval when I average them into an index.
+4. The labels for "No Opinion" and "No answer" are essential because they are not real points on the scale and have to be recoded to missing. The "Unaware" label is also essential for the awareness items. The strongly disagree to strongly agree labels are predictable from the response scale.
+
+`data_raw` stays unchanged as a reference copy. All cleaning happens on copies.
+
+# Improve the Metadata with the Case Coding Instructions
+
+## Coding Instructions (Case Exhibit 31.2)
+
+| Response scale | Coding |
+|----------------|--------|
+| Strongly disagree to strongly agree | Strongly disagree = 1; strongly agree = 5 |
+| Very high to very low | Very high = 1; very low = 5; no opinion = 6 |
+| Too often to never | Too often = 1; never = 5 |
+| Excellent to poor | Excellent = 1; poor = 4 |
+| Excellent to very poor | Excellent = 1; very poor = 5; no answer = 6 |
+| Yes/no | Yes = 1; no = 2; no answer = 3 |
+| Awareness/use | Aware and have used = 1; aware but have not used = 2; unaware = 3 |
+
+Compare this table with the value labels in your data dictionary. Which codes in the file have no label?
+
+**Your answer:**
+
+The agreement items (q3 to q6 and q30 to q34) had no value labels at all. The "Unaware" code (3) was missing for q13 to q26. The "No answer" code (3) was missing for the yes/no items q11, q12, q27, and q38. The q37 labels also needed fixing because the code for "No answer" (6) was not labelled.
+
+## Add, Edit, and Remove Labels
+
+```{r}
+#| label: label-demo
+var_label(data_raw$q7)
+val_labels(data_raw$q7)
+
+# Add a label to one code, then strip all value labels
+data_raw$q7 |> add_value_labels("Refused" = 7) |> val_labels()
+data_raw$q7 |> add_value_labels("Refused" = 7)
+data_raw$q7 |> var_label()
+data_raw$q7 |> remove_var_label() |> var_label()
+data_raw$q7 |> val_labels()
+```
+
+## Fixing Metadata Problems
+
+```{r}
+#| label: add-labels
+# Agreement Likert-type scale value labels
+five_pt_likert <- c(
+  "Strongly Disagree" = 1, "Disagree" = 2, "Uncertain" = 3,
+  "Agree" = 4, "Strongly Agree" = 5
+)
+
+data_labelled <- data_raw |>
+  mutate(
+    across(c(q3:q6, q30:q34), \(x) add_value_labels(x, five_pt_likert))
+  )
+
+# Missing "unaware" and "no answer" codes
+data_labelled <- data_labelled |>
+  mutate(
+    across(q13:q26, \(x) add_value_labels(x, "Unaware" = 3)),
+    across(c(q11, q12, q27, q38), \(x) add_value_labels(x, "No answer" = 3)),
+    q37 = set_value_labels(
+      q37,
+      c("Excellent" = 1, "Good" = 2, "Average" = 3,
+        "Poor" = 4, "Very Poor" = 5, "No answer" = 6)
+    )
+  )
+
+val_labels(data_labelled$q13)
+val_labels(data_labelled$q11)
+var_label(data_labelled$q37)
+view_df(data_labelled)
+```
+
+q8's variable label in the file duplicates q9's label, but q8 uses the very high to very low scale. Check the questionnaire for what q8 asks. How would you relabel it with `set_variable_labels()`?
+
+**Your answer:**
+
+Question 8 asks for the member's opinion of the rates the credit union charges its members to borrow funds. I relabelled q8 as "Opinion of loan rates charged by the credit union."
+
+```{r}
+#| label: relabel-q8
+data_labelled <- data_labelled |>
+  set_variable_labels(q8 = "Opinion of loan rates charged by the credit union")
+```
+
+# Create an Analysis Copy
+
+```{r}
+#| label: analysis-copy
+data <- data_labelled |>
+  select(matches("^q\\d+$"))
+
+names(data)
+```
+
+Explain why using an already computed index could be a problem when the purpose of this assignment is to evaluate and construct measures.
+
+**Your answer:**
+
+A precomputed index hides how the items were combined, so I cannot tell which items or weights were used or whether they belong together. Since the purpose is to test reliability and build measures myself, I kept only the questionnaire items and left out the precomputed indexes.
+
+## Data-Quality Checks
+
+```{r}
+#| label: quality-checks
+data |>
+  mutate(across(everything(), as.numeric)) |>
+  pivot_longer(everything(), names_to = "variable") |>
+  summarise(
+    values_observed = str_c(sort(unique(value)), collapse = ", "),
+    n_missing = sum(is.na(value)),
+    pct_missing = round(mean(is.na(value)) * 100, 1),
+    .by = variable
+  ) |>
+  gt()
+```
+
+Compare these values with the questionnaire. Does any variable contain a value that the questionnaire does not define?
+
+**Your answer:**
+
+[Compare the `values_observed` column above with Case Exhibit 31.2, then state whether any value falls outside the defined codes. Mention that 6 appears as "no opinion" or "no answer" for q7, q8, and q37, which is defined by the case but is not a real point on the scale.]
+
+# Recode Special Responses and Reverse-Code Items
+
+## "No Opinion" and "No answer" Responses
+
+```{r}
+#| label: check-no-opinion
+data |>
+  summarise(across(c(q7, q8, q37), \(x) sum(x == 6, na.rm = TRUE)))
+```
+
+```{r}
+#| label: recode-no-opinion
+data <- data |>
+  mutate(across(c(q7, q8, q37), \(x) na_if(x, 6)))
+```
+
+## Reverse Coding
+
+```{r}
+#| label: reverse-code
+data <- data |>
+  mutate(
+    q7r = 6 - q7,
+    q8r = 6 - q8,
+    q10r = 5 - q10,
+    q37r = 6 - q37
+  ) |>
+  set_variable_labels(
+    q7r = "Savings rates (reversed: higher = higher rates)",
+    q8r = "Rates, q8 (reversed: higher = higher rates)",
+    q10r = "Statement accuracy (reversed: higher = better)",
+    q37r = "Overall rating (reversed: higher = better)"
+  ) |>
+  set_value_labels(
+    q7r = c("Very Low" = 1, "Low" = 2, "Average" = 3, "High" = 4, "Very High" = 5),
+    q8r = c("Very Low" = 1, "Low" = 2, "Average" = 3, "High" = 4, "Very High" = 5),
+    q10r = c("Poor" = 1, "Fair" = 2, "Good" = 3, "Excellent" = 4),
+    q37r = c("Very Poor" = 1, "Poor" = 2, "Average" = 3, "Good" = 4, "Excellent" = 5)
+  )
+```
+
+### Questions to Answer
+
+1. Why is a reversal inappropriate for q9? How could you code q9 to answer "was the frequency about right?" instead?
+2. Why should q13 to q26 not be reversed or averaged into one score? What would be a more appropriate way to summarize them?
+
+**Your answer:**
+
+1. q9 asks how often members receive a statement, from "too often" to "never." The best answer is in the middle ("about right"), not at either end, so the scale does not run from worse to better and reversing it would not make a bigger number mean something more favorable. To answer "was the frequency about right?", I could create a new variable that equals 1 when q9 is "About Right" and 0 for every other answer.
+2. q13 to q26 are categories that describe awareness and use of each product, not a rating from bad to good. Averaging them into one score would hide which products members know about. A better summary is a count or percentage of members in each category for every product.
+
+### Awareness Items as an Ordinal Scale
+
+Task: suppose you want to treat q13 through q26 as an ordinal scale and create new variables by reverse-coding them. Write the code below.
+
+I do not think this is the best way to summarize these items (see my answer above), but if they are treated as an ordinal scale of engagement, reversing them with 4 minus the original value makes a higher number mean more engagement: unaware becomes 1, aware but have not used becomes 2, and aware and have used becomes 3.
+
+```{r}
+#| label: reverse-awareness
+data <- data |>
+  mutate(across(q13:q26, \(x) 4 - x, .names = "{.col}r"))
+
+data |> count(q13, q13r)
+```
+
+## Verify the Recoding
+
+```{r}
+#| label: verify-recode
+data |> count(q7, q7r)
+data |> count(q8, q8r)
+data |> count(q10, q10r)
+data |> count(q37, q37r)
+```
+
+"No Opinion" is now missing for q7, q8, and q37, and the missing values stayed missing after reversing. In each table, the lowest original value became the highest reversed value and the reverse. The counts stay the same because reversing only changes the number attached to each response, not any respondent's answer. Larger reversed values now mean a more favorable or higher response.
+
+# Evaluate Candidate Multi-Item Measures
+
+## Employee Proficiency (q3 to q6)
+
+```{r}
+#| label: employee-alpha
+employee_items <- data |>
+  select(q3:q6) |>
+  remove_val_labels() |>
+  remove_var_label()
+
+employee_items |> alpha()
+```
+
+```{r}
+#| label: employee-fa
+employee_fa <- psych::fa(employee_items, nfactors = 1, rotate = "none", fm = "minres")
+employee_fa
+employee_fa$loadings
+employee_fa$communality
+```
+
+## Operational Effectiveness (q30 to q34)
+
+```{r}
+#| label: operations-alpha
+operations_items <- data |>
+  select(q30:q34) |>
+  remove_val_labels() |>
+  remove_var_label()
+
+operations_alpha <- psych::alpha(operations_items)
+operations_alpha$total
+operations_alpha$item.stats
+```
+
+```{r}
+#| label: operations-fa
+operations_fa <- psych::fa(operations_items, nfactors = 1, rotate = "none", fm = "minres")
+operations_fa$loadings
+operations_fa$communality
+```
+
+## Questions to Answer
+
+For each candidate measure:
+
+1. What is the reliability estimate (`raw_alpha`)?
+2. Do the item-total statistics (`r.drop`) suggest every item contributes? Does any item correlate weakly or negatively with the rest? If so, check its wording to see whether it needs reversing.
+3. Do the factor loadings support one common factor?
+4. Is a one-factor interpretation reasonable given the item wording?
+5. Do you recommend creating an index? Justify with both statistical evidence and substantive meaning.
+
+**Your answer:**
+
+**Employee proficiency (q3 to q6)**
+
+1. The raw alpha is 0.87, with a 95% interval of about 0.82 to 0.90.
+2. Every item contributes. The item-total correlations (`r.drop`) range from 0.66 to 0.82, none are negative, and dropping any item lowers alpha. q4 contributes the most.
+3. Yes. The loadings are 0.72, 0.92, 0.79, and 0.73, and one factor explains about 63% of the variance.
+4. Yes. All four items ask how employees come across (courteous, helpful, professional, and available) on the same agreement scale.
+5. Yes, I recommend an index. The alpha, loadings, and wording all support combining the items. The RMSEA of 0.204 is poor on its own, but it is unstable with only four items (2 degrees of freedom) and the residual measure is small (0.05), so I note it as a limitation.
+
+**Operational effectiveness (q30 to q34)**
+
+1. The raw alpha is 0.54, below the usual 0.70 cutoff, and the average inter-item correlation is only 0.19.
+2. The item-total correlations are weak, from about 0.22 to 0.48, and q32 is the strongest item.
+3. Not well. Only q32 (prompt loan processing, 0.79) loads strongly. The others load between 0.30 and 0.40, and one factor explains only about 23% of the variance.
+4. Not really. The five items cover different parts of operations: loan rates, confidentiality, speed, meeting members' needs, and easy applications.
+5. No, I do not recommend an index. Alpha is 0.54 and the loadings are mostly weak, and the items measure different things, so they should be analyzed separately. A future survey could reword them around one idea, such as efficiency.
+
+## Create Indexes Only When Justified
+
+```{r}
+#| label: create-indexes
+# Only the employee proficiency index is justified (see the answers above).
+data <- data |>
+  mutate(
+    employee_proficiency_index = rowMeans(pick(q3:q6), na.rm = TRUE),
+    across(ends_with("_index"), \(x) if_else(is.nan(x), NA_real_, x))
+  )
+```
+
+```{r}
+#| label: check-indexes
+data |>
+  select(ends_with("_index")) |>
+  summary()
+```
+
+# Report Your Data-Preparation Decisions
+
+::: {.callout-note title="Data Preparation Narrative"}
+I imported the Case 31 survey from an SPSS file with the haven package, which kept the variable and value labels. The data had 128 respondents and 34 variables. I built a data dictionary, then improved the metadata by adding missing value labels and relabelling q8 so it describes the opinion of loan rates charged by the credit union. I worked on a copy of the data containing only the questionnaire items, and left out the precomputed indexes so that I could evaluate and construct the measures myself. I recoded "no opinion" and "no answer" responses to missing values and reverse-coded q7, q8, q10, and q37 so that higher numbers mean more favorable or higher ratings, and I confirmed each recode by comparing the old and new values. I did not reverse q9, because its best answer is in the middle. I reverse-coded the awareness items q13 to q26 with 4 minus the original value as an exercise, although I think those items are better summarized as categories because they describe awareness and use, not satisfaction. For reliability, employee proficiency (q3 to q6) had an alpha of 0.87 and loadings from 0.72 to 0.92, so I created an index from the average of those four items. Operational effectiveness (q30 to q34) had an alpha of 0.54 and mostly weak loadings, so I did not create an index and kept those items separate. One limitation is that the one-factor model for employee proficiency had a high RMSEA, which is unstable with only four items.
+:::
+
+# Confirming Completeness of Data Wrangling with the Data Dictionary
+
+```{r}
+#| label: final-dictionary
+data |> view_df()
+```
+
+# Save Your Work to a New SPSS File
+
+The file name must include your initials and the word "cleaned".
+
+```{r}
+#| label: save-spss
+data |> write_sav("Case 31 Data_efcu_1_MD_cleaned.sav")
+```
+
+# Appendix: Publication Links {.unnumbered}
+
+- [GitHub Pages report](https://michelleeediazzz.github.io/REPO-NAME/FILENAME.html)
+- [GitHub Repo for Case 31](https://github.com/MichelleeeDiazzz/REPO-NAME)
